@@ -40,7 +40,7 @@ def test_object_metadata_is_kept() -> None:
         assert loaded == {"details": {"rows": 2}}
 
 
-def test_main_publishes_default_envelope_for_a_list() -> None:
+def check_publication(metadata: bytes, warning: str, summary: bytes = b"", status: str = "success") -> dict:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         workspace = root / "workspace"
@@ -48,16 +48,20 @@ def test_main_publishes_default_envelope_for_a_list() -> None:
         workspace.mkdir()
         runner_temp.mkdir()
         meta = workspace / "meta.json"
-        meta.write_text("[]\n", encoding="utf-8")
+        meta.write_bytes(metadata)
+        (workspace / "out.txt").write_text("result", encoding="utf-8")
+        summary_path = workspace / "summary.md"
+        summary_path.write_bytes(summary)
+        step_summary = workspace / "step-summary"
         output = workspace / "github-output"
         env = os.environ.copy()
         env.update(
             {
                 "INPUT_ARTIFACT_NAME": "evidence",
-                "INPUT_STATUS": "success",
+                "INPUT_STATUS": status,
                 "INPUT_PATHS": "out.txt\n",
                 "INPUT_METADATA_FILE": str(meta),
-                "INPUT_SUMMARY_FILE": "",
+                "INPUT_SUMMARY_FILE": str(summary_path),
                 "INPUT_REDACT": "",
                 "RUNNER_TEMP": str(runner_temp),
                 "GITHUB_WORKSPACE": str(workspace),
@@ -67,7 +71,7 @@ def test_main_publishes_default_envelope_for_a_list() -> None:
                 "GITHUB_RUN_ID": "9",
                 "GITHUB_RUN_ATTEMPT": "1",
                 "GITHUB_JOB": "publish",
-                "GITHUB_STEP_SUMMARY": "",
+                "GITHUB_STEP_SUMMARY": str(step_summary),
             }
         )
         completed = subprocess.run(
@@ -79,7 +83,11 @@ def test_main_publishes_default_envelope_for_a_list() -> None:
             text=True,
         )
         assert completed.returncode == 0, completed.stderr
-        assert "not an object" in completed.stderr
+        assert "::warning::" in completed.stderr
+        assert warning in completed.stderr
+        assert "discard-me" not in completed.stderr
+        assert "discard-me" not in completed.stdout
+        assert "discard-me" not in step_summary.read_text(encoding="utf-8")
         recorded = ""
         for line in output.read_text(encoding="utf-8").splitlines():
             if line.startswith("result-json-path="):
@@ -92,14 +100,33 @@ def test_main_publishes_default_envelope_for_a_list() -> None:
         assert resolved == meta.resolve()
         result = json.loads(resolved.read_text(encoding="utf-8"))
         assert result["schema"] == "private-ci-result-v1"
-        assert result["status"] == "success"
+        assert result["status"] == status
+        assert result["source_sha"] == env["GITHUB_SHA"]
         assert result["outputs"] == [{"path": "out.txt", "kind": "unspecified"}]
+        return result
+
+
+def test_main_publishes_default_envelope_for_a_list() -> None:
+    check_publication(b"[]\n", "not an object")
+
+
+def test_undecodable_metadata() -> None:
+    result = check_publication(b"\xff", "metadata-file", b"Build complete", status="failure")
+    assert result["summary"] == "Build complete"
+
+
+def test_undecodable_summary() -> None:
+    result = check_publication(b'{"extra":42}', "summary-file", b"discard-me\xff")
+    assert result["extra"] == 42
+    assert result["summary"] == load_module().default_summary("success")
 
 
 def main() -> None:
     test_non_object_metadata_falls_back()
     test_object_metadata_is_kept()
     test_main_publishes_default_envelope_for_a_list()
+    test_undecodable_metadata()
+    test_undecodable_summary()
     print("ok")
 
 

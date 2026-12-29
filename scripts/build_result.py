@@ -51,6 +51,13 @@ def load_project_json(path: str) -> dict:
         return {}
     try:
         loaded = json.loads(candidate.read_text(encoding="utf-8"))
+    except UnicodeDecodeError:
+        print(
+            "::warning::metadata-file is not valid UTF-8; "
+            "generating a default result.json instead",
+            file=sys.stderr,
+        )
+        return {}
     except json.JSONDecodeError as exc:
         print(
             f"::warning::metadata-file '{path}' is not valid JSON ({exc}); "
@@ -157,7 +164,14 @@ def main() -> int:
     if summary_file:
         summary_path = Path(summary_file)
         if summary_path.is_file():
-            summary_text = summary_path.read_text(encoding="utf-8")
+            try:
+                summary_text = summary_path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                print(
+                    "::warning::summary-file is not valid UTF-8; "
+                    "using the default summary instead",
+                    file=sys.stderr,
+                )
         else:
             print(
                 f"::warning::summary-file '{summary_file}' was configured "
